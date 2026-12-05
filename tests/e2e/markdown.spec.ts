@@ -37,6 +37,7 @@ function fixture() {
   sqlite.exec(readFileSync(new URL('../../worker/migrations/0003_game_description_format.sql', import.meta.url), 'utf8'))
   sqlite.exec(readFileSync(new URL('../../worker/migrations/0004_user_management.sql', import.meta.url), 'utf8'))
   sqlite.exec(readFileSync(new URL('../../worker/migrations/0005_announcements_and_pinned_games.sql', import.meta.url), 'utf8'))
+  sqlite.exec(readFileSync(new URL('../../worker/migrations/0006_physical_deletion.sql', import.meta.url), 'utf8'))
   function prepare(sql: string) {
     const statement = sqlite.prepare(sql)
     let values: SQLInputValue[] = []
@@ -358,7 +359,7 @@ test('管理游戏组合筛选和分页一致，页码越界自动回退，非�
     const finalPage = (await tail.json()).data
     expect(finalPage.pagination.page).toBe(2)
     expect(finalPage.games).toHaveLength(3)
-    for (const game of finalPage.games) f.sqlite.prepare('UPDATE games SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?').run(game.id)
+    for (const game of finalPage.games) f.sqlite.prepare('DELETE FROM games WHERE id = ?').run(game.id)
     const afterDelete = await f.adminApp.request('/api/admin/games?q=测试游戏&categoryId=2&resourceType=member&status=published&page=2', {}, f.bindings)
     expect((await afterDelete.json()).data.pagination).toMatchObject({ page: 1, total: 10 })
     for (const query of ['categoryId=0', 'page=100001', 'page=1.5', 'resourceType=invalid', 'status=deleted']) expect((await f.adminApp.request(`/api/admin/games?${query}`, {}, f.bindings)).status).toBe(400)

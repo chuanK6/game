@@ -213,10 +213,11 @@ async function openEditGame(id: number) {
 }
 function gameSaved() { gameDialog.value = false; gameList.invalidate(); void loadTab('games', true) }
 async function deleteGame(item: AdminGame) {
-  if (!window.confirm('确定下架并删除“' + item.name + '”吗？')) return
+  if (!window.confirm('确定永久删除“' + item.name + '”及其下载链接、相关反馈和专用图片吗？此操作无法撤销。')) return
   try {
-    await adminApi.deleteGame(item.id)
-    ElMessage.success('游戏已删除')
+    const result = await adminApi.deleteGame(item.id)
+    if (result.mediaCleanupPending) ElMessage.warning('游戏已删除，部分图片将在后台继续清理')
+    else ElMessage.success('游戏已删除')
     gameList.invalidate()
     await loadTab('games', true)
   } catch (error) { ElMessage.error(error instanceof ApiError ? error.message : '删除失败') }

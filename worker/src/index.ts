@@ -7,6 +7,7 @@ import { clearSession, createSession, hashPassword, readSession, serializeUser, 
 import admin from './admin'
 import announcements from './announcements'
 import media from './media'
+import { cleanupDeletedMedia } from './mediaCleanup'
 import seo, { serveSeoPage } from './seo'
 import type { AppEnv } from './types'
 
@@ -139,7 +140,7 @@ app.post('/auth/login', async (context) => {
 
   const row = await context.env.DB.prepare(`
     SELECT id, username, password_hash, avatar_url, role, is_super, status, member_type, member_expire_at
-    FROM users WHERE username = ? COLLATE NOCASE AND deleted_at IS NULL
+    FROM users WHERE username = ? COLLATE NOCASE
   `).bind(username).first<LoginUserRow>()
 
   if (!row || !(await verifyPassword(password, row.password_hash))) {
@@ -195,14 +196,14 @@ app.patch('/auth/password', requireAuth, async (context) => {
 
 app.get('/categories', async (context) => {
   const result = await context.env.DB.prepare(
-    'SELECT id, name, slug FROM categories WHERE status = ? AND deleted_at IS NULL ORDER BY sort ASC, id ASC',
+    'SELECT id, name, slug FROM categories WHERE status = ? ORDER BY sort ASC, id ASC',
   ).bind('active').all()
   return context.json({ ok: true, data: result.results })
 })
 
 app.get('/tags', async (context) => {
   const result = await context.env.DB.prepare(
-    'SELECT id, name, slug FROM tags WHERE status = ? AND deleted_at IS NULL ORDER BY name ASC',
+    'SELECT id, name, slug FROM tags WHERE status = ? ORDER BY name ASC',
   ).bind('active').all()
   return context.json({ ok: true, data: result.results })
 })
@@ -210,9 +211,9 @@ app.get('/tags', async (context) => {
 app.get('/game-filters', async (context) => {
   context.header('Cache-Control', 'no-store')
   const [categories, tags, years] = await context.env.DB.batch([
-    context.env.DB.prepare("SELECT id, name, slug FROM categories WHERE status = 'active' AND deleted_at IS NULL ORDER BY sort ASC, id ASC"),
-    context.env.DB.prepare("SELECT id, name, slug FROM tags WHERE status = 'active' AND deleted_at IS NULL ORDER BY name ASC"),
-    context.env.DB.prepare("SELECT DISTINCT substr(publish_at, 1, 4) AS year FROM games WHERE status = 'published' AND deleted_at IS NULL AND publish_at GLOB '[0-9][0-9][0-9][0-9]-*' ORDER BY year DESC"),
+    context.env.DB.prepare("SELECT id, name, slug FROM categories WHERE status = 'active' ORDER BY sort ASC, id ASC"),
+    context.env.DB.prepare("SELECT id, name, slug FROM tags WHERE status = 'active' ORDER BY name ASC"),
+    context.env.DB.prepare("SELECT DISTINCT substr(publish_at, 1, 4) AS year FROM games WHERE status = 'published' AND publish_at GLOB '[0-9][0-9][0-9][0-9]-*' ORDER BY year DESC"),
   ])
   return context.json({ ok: true, data: { categories: categories.results, tags: tags.results,
     years: years.results.map(row => Number((row as { year: string }).year)).filter(year => year >= 1900 && year <= 9999) } })
@@ -238,7 +239,7 @@ app.get('/games', async (context) => {
 
   const { q, category, tags, year, resourceType, pageSize } = parsed.data
   const requestedTags = [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))]
-  const filters = ["g.status = 'published'", 'g.deleted_at IS NULL']
+  const filters = ["g.status = 'published'"]
   const bindings: Array<string | number> = []
 
   if (q) {
@@ -252,7 +253,7 @@ app.get('/games', async (context) => {
   if (year) { filters.push('substr(g.publish_at, 1, 4) = ?'); bindings.push(String(year)) }
   if (resourceType) { filters.push('g.resource_type = ?'); bindings.push(resourceType) }
   for (const tag of requestedTags) {
-    filters.push("EXISTS (SELECT 1 FROM game_tags gt_filter JOIN tags t_filter ON t_filter.id = gt_filter.tag_id WHERE gt_filter.game_id = g.id AND t_filter.slug = ? AND t_filter.status = 'active' AND t_filter.deleted_at IS NULL)")
+    filters.push("EXISTS (SELECT 1 FROM game_tags gt_filter JOIN tags t_filter ON t_filter.id = gt_filter.tag_id WHERE gt_filter.game_id = g.id AND t_filter.slug = ? AND t_filter.status = 'active')")
     bindings.push(tag)
   }
 
@@ -276,7 +277,7 @@ app.get('/games', async (context) => {
 
 app.get('/games/:slug', async (context) => {
   const row = await context.env.DB.prepare(`${gameSelectSql(true)}
-    WHERE g.slug = ? AND g.status = 'published' AND g.deleted_at IS NULL GROUP BY g.id
+    WHERE g.slug = ? AND g.status = 'published' GROUP BY g.id
   `).bind(context.req.param('slug')).first<GameRow>()
   if (!row) return fail(context, 404, 'GAME_NOT_FOUND', '游戏不存在或已下架。')
   return context.json({ ok: true, data: serializeGame(row) })
@@ -285,7 +286,7 @@ app.get('/games/:slug', async (context) => {
 app.get('/games/:slug/downloads', requireAuth, async (context) => {
   const game = await context.env.DB.prepare(`
     SELECT id, resource_type, resource_status FROM games
-    WHERE slug = ? AND status = 'published' AND deleted_at IS NULL
+    WHERE slug = ? AND status = 'published'
   `).bind(context.req.param('slug')).first<{ id: number; resource_type: 'free' | 'member'; resource_status: string }>()
   if (!game) return fail(context, 404, 'GAME_NOT_FOUND', '游戏不存在或已下架。')
   if (game.resource_status !== 'available') return fail(context, 409, 'RESOURCE_UNAVAILABLE', '资源正在维护，请稍后再试。')
@@ -318,7 +319,7 @@ app.post('/feedback', requireAuth, async (context) => {
 
   let gameId: number | null = null
   if (parsed.data.gameSlug) {
-    const game = await context.env.DB.prepare('SELECT id FROM games WHERE slug = ? AND deleted_at IS NULL')
+    const game = await context.env.DB.prepare('SELECT id FROM games WHERE slug = ?')
       .bind(parsed.data.gameSlug).first<{ id: number }>()
     if (!game) return fail(context, 404, 'GAME_NOT_FOUND', '关联游戏不存在。')
     gameId = game.id
@@ -379,7 +380,7 @@ const gameSelectSql = (details: boolean) => `
   FROM games g
   JOIN categories c ON c.id = g.category_id
   LEFT JOIN game_tags gt ON gt.game_id = g.id
-  LEFT JOIN tags t ON t.id = gt.tag_id AND t.status = 'active' AND t.deleted_at IS NULL
+  LEFT JOIN tags t ON t.id = gt.tag_id AND t.status = 'active'
 `
 
 function serializeGameSummary(row: GameSummaryRow) {
@@ -409,7 +410,7 @@ function serializeGame(row: GameRow) {
 async function findUserById(database: D1Database, userId: number) {
   return database.prepare(`
     SELECT id, username, avatar_url, role, member_type, member_expire_at
-    FROM users WHERE id = ? AND deleted_at IS NULL
+    FROM users WHERE id = ?
   `).bind(userId).first<LoginUserRow>()
 }
 
@@ -462,4 +463,8 @@ site.all('*', async context => {
   return response
 })
 
-export default site
+export default Object.assign(site, {
+  scheduled(_controller: ScheduledController, env: AppEnv['Bindings'], execution: ExecutionContext) {
+    execution.waitUntil(cleanupDeletedMedia(env))
+  },
+})

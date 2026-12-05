@@ -108,10 +108,15 @@ async function save() {
 async function deleteUser(user: AdminUser) {
   if (protection(user) || saving.value) return
   try {
-    await ElMessageBox.confirm(`确定删除用户“${user.username}”吗？该账号将被禁用并退出登录。`, '删除用户', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' })
+    await ElMessageBox.confirm(`确定永久删除用户“${user.username}”及其工单、反馈、会员变更记录和专用头像吗？此操作无法撤销。`, '删除用户', { confirmButtonText: '确认删除', cancelButtonText: '取消', type: 'warning' })
   } catch { return }
   saving.value = true
-  try { await adminApi.deleteUser(user.id); ElMessage.success('用户已删除'); await load() }
+  try {
+    const result = await adminApi.deleteUser(user.id)
+    if (result.mediaCleanupPending) ElMessage.warning('用户已删除，部分图片将在后台继续清理')
+    else ElMessage.success('用户已删除')
+    await load()
+  }
   catch (reason) { showError(reason) } finally { saving.value = false }
 }
 async function bulkDisable() {

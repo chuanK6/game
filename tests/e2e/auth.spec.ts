@@ -7,7 +7,7 @@ import type { AppEnv } from '../../worker/src/types'
 
 async function authFixture() {
   const database = new DatabaseSync(':memory:')
-  for (const name of ['0001_initial.sql', '0002_auth_attempts.sql', '0003_game_description_format.sql', '0004_user_management.sql']) {
+  for (const name of ['0001_initial.sql', '0002_auth_attempts.sql', '0003_game_description_format.sql', '0004_user_management.sql', '0005_announcements_and_pinned_games.sql', '0006_physical_deletion.sql']) {
     database.exec(readFileSync(new URL(`../../worker/migrations/${name}`, import.meta.url), 'utf8'))
   }
   database.prepare("INSERT INTO users (username, password_hash, role) VALUES (?, ?, 'admin')")

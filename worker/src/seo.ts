@@ -4,7 +4,7 @@ import type { AppEnv } from './types'
 
 const seo = new Hono<AppEnv>()
 const SITEMAP_PAGE_SIZE = 1000
-const publishedGames = "FROM games g JOIN categories c ON c.id = g.category_id WHERE g.status = 'published' AND g.deleted_at IS NULL"
+const publishedGames = "FROM games g JOIN categories c ON c.id = g.category_id WHERE g.status = 'published'"
 const XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>'
 
 // Verification documents must be served byte-for-byte, including Google's HTML file.

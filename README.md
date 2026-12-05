@@ -37,7 +37,7 @@ npm run dev
 `0004_user_management.sql` 会一次性将现存、未删除的 `s0xu` 标记为超级管理员。后续鉴权只读取 `is_super`，修改用户名不会改变权限。如果迁移时该账号不存在，先注册账号，再通过 Wrangler 初始化超级管理员（用户名替换成实际值）：
 
 ```bash
-npx wrangler d1 execute youlun-db --remote --command "UPDATE users SET role = 'admin', is_super = 1, status = 'active' WHERE username = 'your_username' AND deleted_at IS NULL"
+npx wrangler d1 execute youlun-db --remote --command "UPDATE users SET role = 'admin', is_super = 1, status = 'active' WHERE username = 'your_username'"
 ```
 
 退出并重新登录后，导航中会出现“管理后台”。普通管理员由超级管理员在用户抽屉中任命。数据库触发器保护超级管理员不被禁用、降级或删除；不要在迁移或仓库中保存默认管理员密码。
@@ -79,7 +79,7 @@ npm run deploy
 - `POST /api/admin/uploads/images` 使用登录 Cookie 和管理员权限，接收 `multipart/form-data` 的 `file` 与 `purpose`（`cover` / `content`），返回 `{ ok: true, data: { key, url } }`。
 - 支持 JPG、PNG、WebP，每张最多 5 MB。服务端限制实际请求大小并检查文件签名和 MIME；浏览器会按需缩小 JPEG/PNG 大图。
 - `wrangler dev` 默认使用本地 R2，上传返回 `/api/media/images/...`；线上返回图片自定义域名。公开图片读取支持 HEAD、ETag 和长期缓存，并跳过会话/D1 查询。
-- 图片按随机文件名保存到 `images/cover/` 和 `images/content/`。第一版保留上传后未使用的图片；清理前须检查游戏封面、正文和公告（包括草稿）的引用。
+- 图片按随机文件名保存到 `images/cover/` 和 `images/content/`。删除游戏、公告和用户时清理专用 R2 图片，清理前检查其他游戏、公告（包括草稿和归档）及头像引用。失败任务每 5 分钟自动重试，后台显示待清理提示。上传后从未保存的图片仍保留。
 - 正文保存在 D1 的 `description`，格式保存在 `description_format`。新建游戏默认 `markdown`，旧数据为 `plain`；旧客户端省略格式字段时，更新操作保留原格式。
 - 后台支持编辑/预览、桌面双栏、全屏、上传失败重试；上传期间暂停正文编辑并禁用保存。关闭表单会取消上传，避免结果回填其他游戏。
 - 旧介绍可继续直接编辑，或点击“转换为 Markdown”，预览后采用。转换及其他编辑仅在“保存游戏”后持久化。
@@ -87,6 +87,14 @@ npm run deploy
 - 游戏列表只返回卡片字段，完整介绍及最低配置通过详情接口获取。会员下载地址仍由鉴权接口提供。
 
 相关测试：`npx playwright test tests/e2e/markdown.spec.ts`，建议使用 Node 24（测试使用内置 `node:sqlite`）。测试使用隔离的内存数据库与图片存储替身，覆盖迁移、权限、文件校验、缓存、旧数据编辑和 Markdown 安全渲染。
+
+## 后台永久删除
+
+发布本次删除策略前执行 `npm run db:migrate:remote` 应用 `0006_physical_deletion.sql`，再部署 Worker。迁移会永久清理已有软删除记录及关联数据，移除用户、游戏、分类、标签的 `deleted_at` 字段，并为历史图片创建清理任务。
+
+后台全部删除接口物理删除记录。游戏删除同时清理下载链接、标签关联和相关反馈，释放 slug。用户删除清理会话、工单、反馈及本人或由本人操作的会员变更记录；其他用户记录中的处理人、审核人引用置空。分类和标签需先解除游戏引用，名称及 slug 删除后可重新使用。
+
+D1 触发器在删除事务内记录图片清理任务，R2 清理完成后删除任务。清理期间禁止新增对正在删除图片的引用。图片清理仅覆盖本站上传的 R2 图片；Cloudinary 等外部图片需在对应图床删除，已有 CDN 或浏览器缓存可能继续显示到过期。
 
 ## 管理后台编辑与筛选
 

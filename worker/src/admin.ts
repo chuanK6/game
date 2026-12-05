@@ -3,6 +3,7 @@ import { createMiddleware } from 'hono/factory'
 import { z } from 'zod'
 import { serializeUser } from './auth'
 import { uploadImage } from './media'
+import { cleanupDeletedMedia } from './mediaCleanup'
 import { announcementQuerySchema, announcementSchema } from './announcements'
 import type { AppEnv, AuthUser } from './types'
 
@@ -28,6 +29,10 @@ const requireAdmin = createMiddleware<AppEnv>(async (context, next) => {
 })
 
 admin.use('*', requireAdmin)
+admin.onError((error, context) => {
+  if (error.message.includes('IMAGE_DELETION_PENDING')) return fail(context, 409, 'IMAGE_DELETION_PENDING', '图片正在删除，请重新上传后保存。')
+  throw error
+})
 admin.post('/uploads/images', uploadImage)
 
 admin.get('/announcements', async context => {
@@ -76,13 +81,13 @@ admin.delete('/announcements/:id', async context => {
   if (!id.success) return fail(context, 400, 'INVALID_ID', '公告 ID 无效。')
   const result = await context.env.DB.prepare('DELETE FROM announcements WHERE id = ?').bind(id.data).run()
   if (!result.meta.changes) return fail(context, 404, 'ANNOUNCEMENT_NOT_FOUND', '公告不存在。')
-  return context.json({ ok: true, data: null })
+  return context.json({ ok: true, data: await cleanupDeletedMedia(context.env) })
 })
 
 admin.get('/overview', async (context) => {
   const [users, games, orders, feedback] = await context.env.DB.batch([
-    context.env.DB.prepare("SELECT COUNT(*) AS total FROM users WHERE deleted_at IS NULL"),
-    context.env.DB.prepare("SELECT COUNT(*) AS total FROM games WHERE deleted_at IS NULL"),
+    context.env.DB.prepare("SELECT COUNT(*) AS total FROM users"),
+    context.env.DB.prepare("SELECT COUNT(*) AS total FROM games"),
     context.env.DB.prepare("SELECT COUNT(*) AS total FROM membership_orders WHERE status = 'pending'"),
     context.env.DB.prepare("SELECT COUNT(*) AS total FROM feedback WHERE status IN ('pending', 'processing')"),
   ])
@@ -112,7 +117,7 @@ admin.get('/users', async (context) => {
   }).safeParse(context.req.query())
   if (!parsed.success) return fail(context, 400, 'INVALID_QUERY', '筛选或分页参数无效。')
   const { q, role, status, memberType } = parsed.data
-  const conditions = ['deleted_at IS NULL']
+  const conditions = ['1 = 1']
   const bindings: Array<string | number> = []
   if (q) { conditions.push('username LIKE ?'); bindings.push(`%${q}%`) }
   if (status) { conditions.push('status = ?'); bindings.push(status) }
@@ -158,7 +163,7 @@ function userPermission(operator: AuthUser, target: AdminUserRow, update?: z.inf
 }
 
 const targetUserSql = `SELECT id, username, avatar_url, role, is_super, status, member_type,
-  member_started_at, member_expire_at, created_at, last_login_at FROM users WHERE deleted_at IS NULL`
+  member_started_at, member_expire_at, created_at, last_login_at FROM users WHERE 1 = 1`
 
 function userStatements(database: D1Database, operator: AuthUser, current: AdminUserRow, update: z.infer<typeof userUpdateSchema>) {
   const nextType = update.memberType ?? current.member_type
@@ -168,7 +173,7 @@ function userStatements(database: D1Database, operator: AuthUser, current: Admin
   const statements = [database.prepare(`
     UPDATE users SET status = COALESCE(?, status), role = COALESCE(?, role), member_type = ?,
       member_started_at = CASE WHEN ? <> member_type THEN CURRENT_TIMESTAMP ELSE member_started_at END,
-      member_expire_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL AND is_super = 0
+      member_expire_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_super = 0
   `).bind(update.status ?? null, update.role ?? null, nextType, nextType, nextExpire, current.id)]
   if (nextType !== current.member_type || nextExpire !== current.member_expire_at) {
     statements.push(database.prepare(`
@@ -234,12 +239,11 @@ admin.delete('/users/:id', async (context) => {
   if (!target) return fail(context, 404, 'USER_NOT_FOUND', '用户不存在。')
   const denial = userPermission(context.get('user'), target, undefined, true)
   if (denial) return fail(context, 403, 'USER_PROTECTED', denial)
-  const results = await context.env.DB.batch([context.env.DB.prepare(`
-    UPDATE users SET status = 'disabled', deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ? AND deleted_at IS NULL AND is_super = 0
-  `).bind(userId), context.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId)])
-  if (!results[0]?.meta.changes) return fail(context, 404, 'USER_NOT_FOUND', '用户不存在。')
-  return context.json({ ok: true, data: null })
+  const result = await context.env.DB.prepare(`DELETE FROM users
+    WHERE id = ? AND is_super = 0 AND (? = 1 OR role = 'user')`)
+    .bind(userId, Number(context.get('user').isSuper)).run()
+  if (!result.meta.changes) return fail(context, 409, 'USER_CHANGED', '用户身份已变更，请刷新后重试。')
+  return context.json({ ok: true, data: await cleanupDeletedMedia(context.env) })
 })
 
 admin.get('/orders', async (context) => {
@@ -383,7 +387,7 @@ admin.get('/games', async (context) => {
   if (!parsed.success) return fail(context, 400, 'INVALID_QUERY', '分页参数无效。')
   const { q, categoryId, resourceType, status } = parsed.data
   const pageSize = 10
-  const conditions = ['g.deleted_at IS NULL']
+  const conditions = ['1 = 1']
   const bindings: Array<string | number> = []
   if (q) { conditions.push('(g.name LIKE ? OR g.slug LIKE ?)'); bindings.push(`%${q}%`, `%${q}%`) }
   if (categoryId) { conditions.push('g.category_id = ?'); bindings.push(categoryId) }
@@ -409,7 +413,7 @@ admin.get('/games', async (context) => {
 
 admin.get('/games/:id', async (context) => {
   const gameId = Number(context.req.param('id'))
-  const game = await context.env.DB.prepare('SELECT * FROM games WHERE id = ? AND deleted_at IS NULL').bind(gameId).first<Record<string, unknown>>()
+  const game = await context.env.DB.prepare('SELECT * FROM games WHERE id = ?').bind(gameId).first<Record<string, unknown>>()
   if (!game) return fail(context, 404, 'GAME_NOT_FOUND', '游戏不存在。')
   const [tags, downloads] = await context.env.DB.batch([
     context.env.DB.prepare('SELECT tag_id FROM game_tags WHERE game_id = ? ORDER BY tag_id').bind(gameId),
@@ -446,7 +450,7 @@ admin.put('/games/:id', async (context) => {
     const statements = [context.env.DB.prepare(`
       UPDATE games SET name = ?, slug = ?, cover_url = ?, description = ?, description_format = COALESCE(?, description_format), min_config = ?, category_id = ?,
         resource_type = ?, resource_status = ?, status = ?, publish_at = ?, is_pinned = COALESCE(?, is_pinned), updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND deleted_at IS NULL
+      WHERE id = ?
     `).bind(value.name, value.slug, value.coverUrl, value.description, value.descriptionFormat ?? null, JSON.stringify(value.minConfig), value.categoryId,
       value.resourceType, value.resourceStatus, value.status, value.publishAt || null, value.isPinned === undefined ? null : Number(value.isPinned), gameId),
     context.env.DB.prepare('DELETE FROM game_tags WHERE game_id = ?').bind(gameId),
@@ -463,13 +467,9 @@ admin.put('/games/:id', async (context) => {
 admin.delete('/games/:id', async (context) => {
   const gameId = Number(context.req.param('id'))
   if (!Number.isInteger(gameId)) return fail(context, 400, 'INVALID_GAME', '游戏 ID 无效。')
-  const result = await context.env.DB.prepare(`
-    UPDATE games SET status = 'offline', deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ? AND deleted_at IS NULL
-  `).bind(gameId).run()
+  const result = await context.env.DB.prepare('DELETE FROM games WHERE id = ?').bind(gameId).run()
   if (!result.meta.changes) return fail(context, 404, 'GAME_NOT_FOUND', '游戏不存在。')
-  await context.env.DB.prepare('DELETE FROM game_tags WHERE game_id = ?').bind(gameId).run()
-  return context.json({ ok: true, data: null })
+  return context.json({ ok: true, data: await cleanupDeletedMedia(context.env) })
 })
 
 admin.get('/categories', async (context) => taxonomyList(context, 'categories'))
@@ -501,7 +501,7 @@ function gameRelations(database: D1Database, gameId: number, tagIds: number[], d
 async function taxonomyList(context: Parameters<typeof fail>[0], table: 'categories' | 'tags') {
   const order = table === 'categories' ? 'sort ASC, id ASC' : 'name ASC, id ASC'
   const sort = table === 'categories' ? 'sort' : '0 AS sort'
-  const result = await context.env.DB.prepare(`SELECT id, name, slug, status, ${sort} FROM ${table} WHERE deleted_at IS NULL ORDER BY ${order}`).all()
+  const result = await context.env.DB.prepare(`SELECT id, name, slug, status, ${sort} FROM ${table} ORDER BY ${order}`).all()
   return context.json({ ok: true, data: result.results })
 }
 
@@ -526,8 +526,8 @@ async function updateTaxonomy(context: Parameters<typeof fail>[0], table: 'categ
   if (!Number.isInteger(id) || !parsed.success) return parsed.success ? fail(context, 400, 'INVALID_TAXONOMY', '分类或标签 ID 无效。') : parsed.response
   try {
     const statement = table === 'categories'
-      ? context.env.DB.prepare('UPDATE categories SET name = ?, slug = ?, status = ?, sort = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL').bind(parsed.data.name, parsed.data.slug, parsed.data.status, parsed.data.sort, id)
-      : context.env.DB.prepare('UPDATE tags SET name = ?, slug = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL').bind(parsed.data.name, parsed.data.slug, parsed.data.status, id)
+      ? context.env.DB.prepare('UPDATE categories SET name = ?, slug = ?, status = ?, sort = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(parsed.data.name, parsed.data.slug, parsed.data.status, parsed.data.sort, id)
+      : context.env.DB.prepare('UPDATE tags SET name = ?, slug = ?, status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(parsed.data.name, parsed.data.slug, parsed.data.status, id)
     const result = await statement.run()
     if (!result.meta.changes) return fail(context, 404, 'TAXONOMY_NOT_FOUND', '分类或标签不存在。')
     return context.json({ ok: true, data: null })
@@ -541,10 +541,10 @@ async function deleteTaxonomy(context: Parameters<typeof fail>[0], table: 'categ
   const id = Number(context.req.param('id'))
   if (!Number.isInteger(id)) return fail(context, 400, 'INVALID_TAXONOMY', '分类或标签 ID 无效。')
   const reference = table === 'categories'
-    ? await context.env.DB.prepare('SELECT COUNT(*) AS total FROM games WHERE category_id = ? AND deleted_at IS NULL').bind(id).first<{ total: number }>()
+    ? await context.env.DB.prepare('SELECT COUNT(*) AS total FROM games WHERE category_id = ?').bind(id).first<{ total: number }>()
     : await context.env.DB.prepare('SELECT COUNT(*) AS total FROM game_tags WHERE tag_id = ?').bind(id).first<{ total: number }>()
   if ((reference?.total ?? 0) > 0) return fail(context, 409, 'TAXONOMY_IN_USE', '该分类或标签仍被游戏使用，请先调整关联。')
-  const result = await context.env.DB.prepare(`UPDATE ${table} SET status = 'disabled', deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL`).bind(id).run()
+  const result = await context.env.DB.prepare(`DELETE FROM ${table} WHERE id = ?`).bind(id).run()
   if (!result.meta.changes) return fail(context, 404, 'TAXONOMY_NOT_FOUND', '分类或标签不存在。')
   return context.json({ ok: true, data: null })
 }

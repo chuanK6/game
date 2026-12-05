@@ -58,6 +58,7 @@ export type MembershipOrder = {
 }
 
 export type AdminOverview = { users: number; games: number; pendingOrders: number; openFeedback: number }
+export type DeletionResult = { mediaCleanupPending: boolean }
 export type AdminUser = {
   id: number; username: string; role: 'user' | 'admin'; status: 'active' | 'disabled'
   is_super: number; last_login_at: string | null
@@ -178,7 +179,7 @@ export const adminApi = {
   announcement: (id: number, signal?: AbortSignal) => apiRequest<Announcement>(`/admin/announcements/${id}`, { signal }),
   createAnnouncement: (payload: AnnouncementPayload) => apiRequest<{ id: number }>('/admin/announcements', { method: 'POST', body: JSON.stringify(payload) }),
   updateAnnouncement: (id: number, payload: AnnouncementPayload) => apiRequest<null>(`/admin/announcements/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteAnnouncement: (id: number) => apiRequest<null>(`/admin/announcements/${id}`, { method: 'DELETE' }),
+  deleteAnnouncement: (id: number) => apiRequest<DeletionResult>(`/admin/announcements/${id}`, { method: 'DELETE' }),
   uploadImage: (file: File, purpose: 'cover' | 'content', signal?: AbortSignal) => {
     const body = new FormData()
     body.append('file', file)
@@ -189,7 +190,7 @@ export const adminApi = {
   users: (query: AdminUsersQuery = {}, signal?: AbortSignal) => apiRequest<AdminUserList>(`/admin/users?${queryParams(query)}`, { signal }),
   updateUser: (id: number, payload: AdminUserUpdate) => apiRequest<null>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   bulkUsers: (payload: AdminUserBulk) => apiRequest<{ updated: number }>('/admin/users/bulk', { method: 'POST', body: JSON.stringify(payload) }),
-  deleteUser: (id: number) => apiRequest<null>(`/admin/users/${id}`, { method: 'DELETE' }),
+  deleteUser: (id: number) => apiRequest<DeletionResult>(`/admin/users/${id}`, { method: 'DELETE' }),
   orders: (query: { q?: string; page?: number } = {}, signal?: AbortSignal) => apiRequest<AdminList<AdminOrder>>(`/admin/orders?${queryParams(query)}`, { signal }),
   reviewOrder: (id: number, status: 'approved' | 'rejected', adminNote = '') => apiRequest<null>(`/admin/orders/${id}`, { method: 'PATCH', body: JSON.stringify({ status, adminNote }) }),
   deleteOrder: (id: number) => apiRequest<null>(`/admin/orders/${id}`, { method: 'DELETE' }),
@@ -204,7 +205,7 @@ export const adminApi = {
   game: (id: number, signal?: AbortSignal) => apiRequest<AdminGameDetail>(`/admin/games/${id}`, { signal }),
   createGame: (payload: GamePayload) => apiRequest<{ id: number }>('/admin/games', { method: 'POST', body: JSON.stringify(payload) }),
   updateGame: (id: number, payload: GamePayload) => apiRequest<null>(`/admin/games/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
-  deleteGame: (id: number) => apiRequest<null>(`/admin/games/${id}`, { method: 'DELETE' }),
+  deleteGame: (id: number) => apiRequest<DeletionResult>(`/admin/games/${id}`, { method: 'DELETE' }),
   categories: () => apiRequest<AdminTaxonomy[]>('/admin/categories'),
   tags: () => apiRequest<AdminTaxonomy[]>('/admin/tags'),
   createTaxonomy: (kind: 'categories' | 'tags', payload: TaxonomyPayload) => apiRequest<{ id: number }>(`/admin/${kind}`, { method: 'POST', body: JSON.stringify(payload) }),

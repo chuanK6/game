@@ -55,12 +55,13 @@ async function edit(id: number) {
   finally { if (detailController === current && !disposed) opening.value = null }
 }
 async function remove(item: AdminAnnouncementSummary) {
-  if (deleting.value !== null || !window.confirm(`确定删除公告“${item.title}”吗？`)) return
+  if (deleting.value !== null || !window.confirm(`确定永久删除公告“${item.title}”及其专用图片吗？此操作无法撤销。`)) return
   deleting.value = item.id
   try {
-    await adminApi.deleteAnnouncement(item.id)
+    const result = await adminApi.deleteAnnouncement(item.id)
     if (disposed) return
-    ElMessage.success('公告已删除')
+    if (result.mediaCleanupPending) ElMessage.warning('公告已删除，部分图片将在后台继续清理')
+    else ElMessage.success('公告已删除')
     await load()
   } catch (cause) { if (!disposed) ElMessage.error(cause instanceof ApiError ? cause.message : '删除失败，请重试') }
   finally { deleting.value = null }

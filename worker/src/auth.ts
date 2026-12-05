@@ -70,7 +70,7 @@ export async function readSession(context: Context<AppEnv>) {
     SELECT u.id, u.username, u.avatar_url, u.role, u.is_super, u.member_type, u.member_expire_at, u.status, s.token_hash
     FROM sessions s
     JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND datetime(s.expire_at) > datetime('now') AND u.deleted_at IS NULL
+    WHERE s.token_hash = ? AND datetime(s.expire_at) > datetime('now')
   `).bind(tokenHash).first<UserSessionRow>()
 
   if (!row || row.status !== 'active') {

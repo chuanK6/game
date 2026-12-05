@@ -9,7 +9,7 @@ const description = '探索开放世界，与朋友一起建造基地。'.repeat
 
 function fixture(count = 2) {
   const database = new DatabaseSync(':memory:')
-  for (const file of ['0001_initial.sql', '0003_game_description_format.sql', '0005_announcements_and_pinned_games.sql']) {
+  for (const file of ['0001_initial.sql', '0003_game_description_format.sql', '0004_user_management.sql', '0005_announcements_and_pinned_games.sql', '0006_physical_deletion.sql']) {
     database.exec(readFileSync(new URL(`../../worker/migrations/${file}`, import.meta.url), 'utf8'))
   }
   database.exec("INSERT INTO categories (name, slug) VALUES ('冒险', 'adventure')")
@@ -22,7 +22,8 @@ function fixture(count = 2) {
   }
   database.exec("INSERT INTO game_downloads (game_id, provider, label, url) VALUES (1, '网盘', '会员链接', 'https://private.example.com/secret-download')")
   database.exec("INSERT INTO games (name, slug, cover_url, description, category_id, status) VALUES ('秘密草稿', 'secret-draft', '/cover.png', '不公开的正文', 1, 'draft'), ('已下架', 'offline-game', '/cover.png', '下架正文', 1, 'offline')")
-  database.exec("INSERT INTO games (name, slug, cover_url, description, category_id, status, deleted_at) VALUES ('已删除', 'deleted-game', '/cover.png', '删除正文', 1, 'published', CURRENT_TIMESTAMP)")
+  database.exec("INSERT INTO games (name, slug, cover_url, description, category_id, status) VALUES ('已删除', 'deleted-game', '/cover.png', '删除正文', 1, 'published')")
+  database.exec("DELETE FROM games WHERE slug = 'deleted-game'")
   database.exec('COMMIT')
   const reads: string[] = []
   function prepare(sql: string) {

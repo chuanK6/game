@@ -2,6 +2,9 @@ name = "game-web64639712467"
 main = "worker/src/index.ts"
 compatibility_date = "2026-08-31"
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [vars]
 APP_ENV = "production"
 ALLOWED_ORIGIN = "https://game-web64639712467.t0l0qbxa.workers.dev"
